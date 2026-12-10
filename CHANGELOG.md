@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`submode` property** on route features: the most specific label known
+  for the route type (e.g. `RegionalBus` for 701, `UrbanRail` for 400).
+- **`--precision DIGITS` / `convert(..., precision=)`** rounds every output
+  coordinate and drops consecutive duplicate vertices. `length_km` is
+  computed before rounding.
+- **Test CI** (`.github/workflows/tests.yml`): pytest on Python 3.10–3.13,
+  plus a run without folium to keep the core dependency-free.
+
+### Changed
+- **`mode` is now always the broad family.** Extended route types map to
+  the matching basic label: 701/702/704/715 → `Bus`, 400/401/402 → `Metro`,
+  101/102/109 → `Rail`. The previous specific labels moved to `submode`.
+  `--mode` / `modes=` match either `mode` or `submode`, so
+  `--mode RegionalBus` keeps working.
+- Extended route types not listed in `ROUTE_TYPE_MAP` fall back to their
+  hundred-block family (e.g. 714 → `Bus`, 1100 → `Air`, 1500 → `Taxi`)
+  instead of `Other`.
+
+### Removed
+- **Python 3.9 support.** 3.9 reached end of life in October 2025 and is no
+  longer available on GitHub's default runners. `requires-python` is now
+  `>=3.10`; 3.9 users stay on 0.5.0.
+
+### Fixed
+- `--mode Bus` (and `list_modes()`) missed extended bus codes such as 701.
+- Single-agency feeds that omit `agency_id` in `agency.txt` lost the
+  `agency_name` on route features and in `list_agencies()`.
+- Zips that wrap the feed in a folder (`gtfs/routes.txt`) produced empty
+  output. The feed root is now detected, and `__MACOSX/` entries are ignored.
+
 ## [0.5.0] - 2026-04-27
 
 ### Added

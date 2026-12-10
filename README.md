@@ -7,17 +7,17 @@ Built for transit data folks who want a quick, dependency-light way to go from `
 ## Features
 
 - **Single command, no database**: `gtfs2geojson feed.zip -o feed.geojson`
-- **Reads zip or directory** GTFS sources, handles UTF-8 BOM
+- **Reads zip or directory** GTFS sources (including zips that wrap the feed in a folder), handles UTF-8 BOM
 - **Routes as MultiLineString** features, one per `route_id` (all shape variants merged)
 - **Stops as Point** features
-- **Mode-aware styling** — readable labels (Bus / Metro / Tram / Ferry / Trolleybus / …) with sensible default colours, falling back from `route_color` when missing
+- **Mode-aware styling** — a broad `mode` (Bus / Metro / Tram / Ferry / Trolleybus / …) plus a specific `submode` (e.g. `RegionalBus`), with sensible default colours when `route_color` is missing
 - **Reconstructs missing geometry** from `stop_times` when a route has no entry in `shapes.txt` (common for metros/trams in older feeds)
 - **Filters**: by mode (`--mode Bus`), by agency (`--agency OASA`), by bounding box (`--bbox w,s,e,n`), by **service day** (`--date 20260615`)
-- **Line simplification** with Ramer-Douglas-Peucker (`--simplify 0.0001`) for smaller, faster-rendering output
+- **Line simplification** with Ramer-Douglas-Peucker (`--simplify 0.0001`) and **coordinate rounding** (`--precision 6`) for smaller, faster-rendering output
 - **Output formats**: standard GeoJSON or **GeoJSON-seq** (`--format geojsonseq`) for tippecanoe / ogr2ogr pipelines
 - **Introspection**: `--list-modes` and `--list-agencies` (with `--json`) to peek at a feed without converting
 - **Optional Folium preview** with per-mode toggleable layers, mode legend, summary sidebar, stop search, and configurable tiles (`--tiles dark_matter`)
-- **Extended GTFS route types** supported (HVT codes 100–1700)
+- **Extended GTFS route types** supported (HVT codes 100–1700), grouped under the matching broad mode so `--mode Bus` also keeps 701 regional buses
 
 ## Install
 
@@ -58,7 +58,8 @@ gtfs2geojson feed.zip \
 gtfs2geojson feed.zip --date 20260615 -o that_monday.geojson
 
 # simplify polylines for web/mobile rendering (~10 m at most latitudes)
-gtfs2geojson feed.zip --simplify 0.0001 -o feed.simplified.geojson
+# and round coordinates to ~0.1 m to cut file size
+gtfs2geojson feed.zip --simplify 0.0001 --precision 6 -o feed.simplified.geojson
 
 # pipe straight into tippecanoe (GeoJSON-seq, one Feature per record)
 gtfs2geojson feed.zip --format geojsonseq | tippecanoe -o feed.mbtiles
@@ -89,6 +90,7 @@ geo = convert(
     bbox=(23.6, 37.9, 23.8, 38.05),
     service_date="2026-06-15",       # also accepts "20260615" or datetime.date
     simplify_tolerance=0.0001,       # ~10 m perpendicular tolerance
+    precision=6,                     # round coordinates to 6 decimals
     include_stops=True,
 )
 write(geo, "feed.geojson")                    # default
@@ -109,9 +111,10 @@ Each route feature carries:
 | `feature_type` | always `"route"` |
 | `route_id`, `route_short_name`, `route_long_name` | from `routes.txt` |
 | `route_type` | original GTFS integer |
-| `mode` | human label (`Bus`, `Metro`, `Tram`, `Ferry`, …) |
+| `mode` | broad label (`Bus`, `Metro`, `Tram`, `Ferry`, …); extended route types map to their family, e.g. 701 → `Bus` |
+| `submode` | most specific label known, e.g. `RegionalBus` for 701 (equals `mode` for basic types). `--mode` matches either |
 | `route_color`, `route_text_color` | hex strings, with mode-based defaults |
-| `agency_id`, `agency_name` | joined from `agency.txt` |
+| `agency_id`, `agency_name` | joined from `agency.txt`; single-agency feeds that omit `agency_id` still get the name |
 | `headsigns` | up to 6 distinct headsigns concatenated with `\|` |
 | `shape_source` | `"shapes.txt"` or `"stop_sequence"` (reconstructed) |
 | `n_trips` | number of trips serving this route |

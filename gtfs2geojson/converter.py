@@ -12,8 +12,9 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Iterable, Iterator
 
-# GTFS route_type → (human label, default hex colour)
-# Covers basic + extended route types (Hierarchical Vehicle Type / HVT).
+# GTFS route_type → (specific label, default hex colour)
+# Covers basic + commonly seen extended route types (Hierarchical Vehicle Type).
+# The label is emitted as ``submode``; the broad ``mode`` comes from _classify().
 ROUTE_TYPE_MAP: dict[int, tuple[str, str]] = {
     0: ("Tram", "#E91E63"),
     1: ("Metro", "#D32F2F"),
@@ -47,6 +48,96 @@ ROUTE_TYPE_MAP: dict[int, tuple[str, str]] = {
     1700: ("Other", "#616161"),
 }
 
+# Extended route types are grouped in blocks of 100. Each block maps to a broad
+# ``mode`` (matching the basic route-type labels where one fits) and the colour
+# used when the exact code isn't listed in ROUTE_TYPE_MAP.
+_EXTENDED_BLOCKS: dict[int, tuple[str, str]] = {
+    100: ("Rail", "#5D4037"),
+    200: ("Coach", "#1565C0"),
+    300: ("Rail", "#6D4C41"),        # suburban railway (legacy HVT block)
+    400: ("Metro", "#D32F2F"),       # urban railway
+    500: ("Metro", "#D32F2F"),       # legacy HVT metro block
+    600: ("Metro", "#D32F2F"),       # legacy HVT underground block
+    700: ("Bus", "#1976D2"),
+    800: ("Trolleybus", "#388E3C"),
+    900: ("Tram", "#E91E63"),
+    1000: ("Ferry", "#0097A7"),      # water transport
+    1100: ("Air", "#546E7A"),
+    1200: ("Ferry", "#0097A7"),
+    1300: ("AerialLift", "#7B1FA2"),
+    1400: ("Funicular", "#6D4C41"),
+    1500: ("Taxi", "#F9A825"),
+    1600: ("Other", "#616161"),      # self-drive
+    1700: ("Other", "#616161"),
+}
+
+# Exact extended codes whose broad mode differs from their block's.
+_MODE_OVERRIDES: dict[int, str] = {
+    405: "Monorail",
+}
+
+
+def _classify(route_type: int) -> tuple[str, str, str]:
+    """Return ``(mode, submode, default_colour)`` for a GTFS route_type.
+
+    ``mode`` is the broad category (``Bus``, ``Metro``, ``Rail`` …) shared by
+    basic and extended codes, so 3, 700, 701 and 714 are all ``Bus``.
+    ``submode`` is the most specific label known: ``RegionalBus`` for 701,
+    or the block's mode for an extended code not listed in ROUTE_TYPE_MAP.
+    """
+    if 0 <= route_type < 100:
+        label, colour = ROUTE_TYPE_MAP.get(route_type, ("Other", "#616161"))
+        return label, label, colour
+    block = _EXTENDED_BLOCKS.get(route_type // 100 * 100)
+    if block is None:
+        return "Other", "Other", "#616161"
+    mode = _MODE_OVERRIDES.get(route_type, block[0])
+    submode, colour = ROUTE_TYPE_MAP.get(route_type, block)
+    return mode, submode, colour
+
+
+def _parse_route_type(value: str) -> int:
+    try:
+        return int(value or "3")
+    except ValueError:
+        return 3
+
+
+
+_ROOT_MARKERS = ("agency.txt", "routes.txt", "stops.txt", "trips.txt")
+
+
+def _zip_entry_index(namelist: list[str]) -> dict[str, str]:
+    """Map lower-cased GTFS file names to archive entry names.
+
+    Many published feeds wrap their files in a folder (``gtfs/routes.txt``).
+    The feed root is the shallowest folder holding one of the core GTFS files;
+    only entries directly inside it are indexed. ``__MACOSX`` resource-fork
+    entries are ignored.
+    """
+    entries = [
+        n for n in namelist
+        if not n.endswith("/") and not n.startswith("__MACOSX/") and "/__MACOSX/" not in n
+    ]
+    roots = [
+        n.rsplit("/", 1)[0] + "/" if "/" in n else ""
+        for n in entries
+        if n.rsplit("/", 1)[-1].lower() in _ROOT_MARKERS
+    ]
+    if not roots:
+        root = ""
+    else:
+        root = min(roots, key=lambda r: (r.count("/"), r))
+    index: dict[str, str] = {}
+    for n in entries:
+        if not n.startswith(root):
+            continue
+        rest = n[len(root):]
+        if "/" in rest:
+            continue
+        index[rest.lower()] = n
+    return index
+
 
 def _open_text(source: str | Path, name: str) -> io.TextIOWrapper | None:
     """Open a GTFS text file from either a directory or a zip archive."""
@@ -58,8 +149,8 @@ def _open_text(source: str | Path, name: str) -> io.TextIOWrapper | None:
         return open(f, "r", encoding="utf-8-sig", newline="")
     # assume zip
     with zipfile.ZipFile(p) as zf:
-        # case-insensitive lookup
-        names = {n.lower(): n for n in zf.namelist()}
+        # case-insensitive lookup, tolerant of a wrapping folder
+        names = _zip_entry_index(zf.namelist())
         if name.lower() not in names:
             return None
         # read the whole entry into memory and wrap as text
@@ -219,6 +310,39 @@ def _rdp(points: list[list[float]], epsilon: float) -> list[list[float]]:
     return [points[k] for k in range(n) if keep[k]]
 
 
+def _round_line(line: list[list[float]], ndigits: int) -> list[list[float]]:
+    """Round a line's coordinates, dropping vertices that become duplicates.
+
+    A line that would collapse below two vertices keeps its rounded endpoints.
+    """
+    out: list[list[float]] = []
+    for x, y in line:
+        pt = [round(x, ndigits), round(y, ndigits)]
+        if not out or pt != out[-1]:
+            out.append(pt)
+    if len(out) < 2:
+        out = [[round(x, ndigits), round(y, ndigits)] for x, y in (line[0], line[-1])]
+    return out
+
+
+def _read_agencies(source: str | Path) -> tuple[dict[str, str], str | None]:
+    """Return ``({agency_id: agency_name}, sole_agency_id)``.
+
+    GTFS lets a single-agency feed omit ``agency_id`` both in ``agency.txt``
+    and in ``routes.txt``. When the feed has exactly one agency, its id (which
+    may be ``""``) is returned as the sole agency so routes with an empty
+    ``agency_id`` resolve to it.
+    """
+    rows = _read_csv(source, "agency.txt")
+    names: dict[str, str] = {}
+    for a in rows:
+        aid = a.get("agency_id", "")
+        if aid or len(rows) == 1:
+            names[aid] = a.get("agency_name", "")
+    sole = next(iter(names)) if len(rows) == 1 and len(names) == 1 else None
+    return names, sole
+
+
 def convert(
     source: str | Path,
     *,
@@ -230,6 +354,7 @@ def convert(
     keep_orphan_stops: bool = False,
     service_date: str | _dt.date | None = None,
     simplify_tolerance: float | None = None,
+    precision: int | None = None,
 ) -> dict:
     """Convert a GTFS feed (zip file or directory) to a GeoJSON FeatureCollection.
 
@@ -240,7 +365,8 @@ def convert(
     Parameters
     ----------
     source : path to .zip or directory containing GTFS .txt files
-    modes : optional iterable of mode labels to keep (e.g. ['Bus','Metro']). Case-insensitive.
+    modes : optional iterable of mode labels to keep (e.g. ['Bus','Metro']). Matches either
+        the broad ``mode`` or the specific ``submode`` (e.g. 'RegionalBus'). Case-insensitive.
     agencies : optional iterable of agency_id values to keep.
     bbox : optional (west, south, east, north) lon/lat filter. Lines are kept if
         any vertex falls in the box; the geometry is not clipped.
@@ -257,7 +383,12 @@ def convert(
         Ramer-Douglas-Peucker algorithm using this tolerance in degrees of
         lon/lat. Endpoints are preserved. ``length_km`` is computed *after*
         simplification so it always matches the emitted geometry.
+    precision : if set, round every output coordinate to this many decimal
+        places (6 ≈ 0.1 m, 5 ≈ 1 m) and drop consecutive duplicate vertices.
+        Shrinks output substantially. ``length_km`` is computed before rounding.
     """
+    if precision is not None and precision < 0:
+        raise ValueError(f"precision must be >= 0, got {precision}")
     mode_filter = {m.lower() for m in modes} if modes else None
     agency_filter = set(agencies) if agencies else None
     service_filter: set[str] | None = None
@@ -274,12 +405,7 @@ def convert(
     # ── Agencies (read first so the sole-agency fallback below works) ────
     # GTFS allows routes.agency_id to be omitted when the feed has exactly
     # one agency; in that case the route implicitly belongs to it.
-    agency_name_by_id: dict[str, str] = {}
-    for a in _read_csv(source, "agency.txt"):
-        aid = a.get("agency_id", "")
-        if aid:
-            agency_name_by_id[aid] = a.get("agency_name", "")
-    sole_agency_id = next(iter(agency_name_by_id)) if len(agency_name_by_id) == 1 else None
+    agency_name_by_id, sole_agency_id = _read_agencies(source)
 
     # ── Routes ────────────────────────────────────────────────────────────
     routes_raw = _read_csv(source, "routes.txt")
@@ -291,12 +417,9 @@ def convert(
         )
     routes: dict[str, dict] = {}
     for r in routes_raw:
-        try:
-            rt = int(r.get("route_type", "3"))
-        except ValueError:
-            rt = 3
-        mode_label, default_color = ROUTE_TYPE_MAP.get(rt, ("Other", "#616161"))
-        if mode_filter and mode_label.lower() not in mode_filter:
+        rt = _parse_route_type(r.get("route_type", ""))
+        mode_label, submode, default_color = _classify(rt)
+        if mode_filter and not ({mode_label.lower(), submode.lower()} & mode_filter):
             continue
         agency_id = r.get("agency_id", "") or (sole_agency_id or "")
         if agency_filter and agency_id not in agency_filter:
@@ -308,6 +431,7 @@ def convert(
             "route_long_name": r.get("route_long_name", ""),
             "route_type": rt,
             "mode": mode_label,
+            "submode": submode,
             "route_color": _normalise_colour(r.get("route_color", ""), default_color),
             "route_text_color": _normalise_colour(r.get("route_text_color", ""), "#FFFFFF"),
         }
@@ -447,6 +571,8 @@ def convert(
         if do_simplify:
             lines = [_rdp(line, simplify_tolerance) for line in lines]  # type: ignore[arg-type]
         length_km = sum(_line_length_km(line) for line in lines)
+        if precision is not None:
+            lines = [_round_line(line, precision) for line in lines]
         props = dict(info)
         props["feature_type"] = "route"
         props["agency_name"] = agency_name_by_id.get(info["agency_id"], "")
@@ -485,7 +611,10 @@ def convert(
                     "route_ids": stop_routes,
                     "modes": stop_modes,
                 },
-                "geometry": {"type": "Point", "coordinates": [s["lon"], s["lat"]]},
+                "geometry": {"type": "Point", "coordinates": (
+                    [s["lon"], s["lat"]] if precision is None
+                    else [round(s["lon"], precision), round(s["lat"], precision)]
+                )},
             })
         if dropped_orphans:
             print(
@@ -534,16 +663,12 @@ def write(geojson: dict, path: str | Path | None, *, format: str = "geojson") ->
 def list_modes(source: str | Path) -> dict[str, int]:
     """Return ``{mode_label: route_count}`` for every distinct mode in routes.txt.
 
-    Uses the same ``ROUTE_TYPE_MAP`` collapsing that ``convert()`` does, so e.g.
-    route_types 3, 700, 701, 704 all aggregate under ``"Bus"``.
+    Uses the same broad-mode grouping that ``convert()`` does, so e.g.
+    route_types 3, 700, 701, 714 all aggregate under ``"Bus"``.
     """
     counts: dict[str, int] = defaultdict(int)
     for r in _read_csv(source, "routes.txt"):
-        try:
-            rt = int(r.get("route_type", "3"))
-        except ValueError:
-            rt = 3
-        mode_label, _ = ROUTE_TYPE_MAP.get(rt, ("Other", "#616161"))
+        mode_label, _, _ = _classify(_parse_route_type(r.get("route_type", "")))
         counts[mode_label] += 1
     return dict(counts)
 
@@ -554,12 +679,7 @@ def list_agencies(source: str | Path) -> list[dict]:
     Routes whose ``agency_id`` is empty are attributed to the sole agency when
     the feed has exactly one — matching the GTFS spec's implicit fallback.
     """
-    agencies: dict[str, str] = {}
-    for a in _read_csv(source, "agency.txt"):
-        aid = a.get("agency_id", "")
-        if aid:
-            agencies[aid] = a.get("agency_name", "")
-    sole = next(iter(agencies)) if len(agencies) == 1 else None
+    agencies, sole = _read_agencies(source)
 
     counts: dict[str, int] = defaultdict(int)
     for r in _read_csv(source, "routes.txt"):
