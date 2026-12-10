@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`--precision DIGITS` / `convert(..., precision=)`** rounds every output
   coordinate and drops consecutive duplicate vertices. `length_km` is
   computed before rounding.
-- **Test CI** (`.github/workflows/tests.yml`): pytest on Python 3.9–3.13,
+- **Test CI** (`.github/workflows/tests.yml`): pytest on Python 3.10–3.13,
   plus a run without folium to keep the core dependency-free.
 
 ### Changed
@@ -25,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Extended route types not listed in `ROUTE_TYPE_MAP` fall back to their
   hundred-block family (e.g. 714 → `Bus`, 1100 → `Air`, 1500 → `Taxi`)
   instead of `Other`.
+
+### Removed
+- **Python 3.9 support.** 3.9 reached end of life in October 2025 and is no
+  longer available on GitHub's default runners. `requires-python` is now
+  `>=3.10`; 3.9 users stay on 0.5.0.
 
 ### Fixed
 - `--mode Bus` (and `list_modes()`) missed extended bus codes such as 701.
