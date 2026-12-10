@@ -82,6 +82,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="Simplify polylines using Ramer-Douglas-Peucker with this "
                         "tolerance in degrees of lon/lat (e.g. 0.0001 ≈ 10 m). "
                         "Endpoints are preserved.")
+    p.add_argument("--precision", type=int, default=None, metavar="DIGITS",
+                   help="Round output coordinates to this many decimal places "
+                        "(6 ≈ 0.1 m, 5 ≈ 1 m). Shrinks output considerably.")
     introspect = p.add_mutually_exclusive_group()
     introspect.add_argument("--list-modes", action="store_true",
                             help="List the modes present in routes.txt with route "
@@ -98,6 +101,8 @@ def main(argv: list[str] | None = None) -> int:
                         "Folium accepts as its tiles= argument.")
 
     args = p.parse_args(argv)
+    if args.precision is not None and args.precision < 0:
+        p.error("--precision must be >= 0")
 
     if not Path(args.source).exists():
         print(f"error: source not found: {args.source}", file=sys.stderr)
@@ -120,6 +125,7 @@ def main(argv: list[str] | None = None) -> int:
         keep_orphan_stops=args.keep_orphan_stops,
         service_date=args.date,
         simplify_tolerance=args.simplify,
+        precision=args.precision,
     )
 
     n_routes = sum(1 for f in geojson["features"] if f["geometry"]["type"] != "Point")

@@ -92,3 +92,25 @@ def test_convert_no_sole_agency_fallback_with_multiple_agencies(feed_factory):
     geo = convert(feed_factory(files))
     r1 = next(f for f in geo["features"] if f["properties"].get("route_id") == "R1")
     assert r1["properties"]["agency_id"] == ""
+
+
+def test_sole_agency_without_agency_id(demo_files, feed_factory):
+    """A single-agency feed may omit agency_id in both agency.txt and routes.txt;
+    the agency name must still reach route features and list_agencies()."""
+    files = dict(demo_files)
+    files["agency.txt"] = (
+        "agency_name,agency_url,agency_timezone\n"
+        "Solo Transit,http://s,UTC\n"
+    )
+    files["routes.txt"] = (
+        "route_id,route_short_name,route_long_name,route_type\n"
+        "B1,1,Bus Route,3\n"
+    )
+    feed = feed_factory(files)
+    b1 = next(f for f in convert(feed)["features"]
+              if f["properties"].get("route_id") == "B1")
+    assert b1["properties"]["agency_id"] == ""
+    assert b1["properties"]["agency_name"] == "Solo Transit"
+    assert list_agencies(feed) == [
+        {"agency_id": "", "agency_name": "Solo Transit", "n_routes": 1}
+    ]
